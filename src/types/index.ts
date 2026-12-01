@@ -6,6 +6,32 @@ export type Language = 'en' | 'ar';
 
 export type Severity = 'critical' | 'warning' | 'info';
 
+export type AppView =
+  | 'landing'
+  | 'auth'
+  | 'analysis'
+  | 'marketplace'
+  | 'quotations'
+  | 'orders'
+  | 'dashboard'
+  | 'admin';
+
+export type AuthMode = 'login' | 'signup' | 'forgot-password';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  phone?: string | null;
+  companyName?: string | null;
+  governorate?: string | null;
+  city?: string | null;
+  preferredLanguage?: string;
+  isDemo?: boolean;
+  manufacturerId?: string | null;
+}
+
 export interface DfmIssue {
   id: string;
   name: string;
@@ -18,7 +44,7 @@ export interface DfmIssue {
   whyItMattersAr: string;
   suggestedCorrection: string;
   suggestedCorrectionAr: string;
-  hotspotCoordinates?: [number, number, number]; // 3D coordinates on model for interactive markers
+  hotspotCoordinates?: [number, number, number];
 }
 
 export interface GeometricAnalysis {
@@ -40,9 +66,10 @@ export interface AiAnalysisReportData {
   fileName: string;
   fileSizeBytes: number;
   uploadedAt: string;
+  engineMode?: 'gemini-ai' | 'deterministic-fallback' | string;
   geometry: GeometricAnalysis;
   issues: DfmIssue[];
-  manufacturabilityScore: number; // 0 to 100
+  manufacturabilityScore: number;
   recommendedMethod: string;
   recommendedMethodAr: string;
   alternativeMethod: string;
@@ -51,7 +78,6 @@ export interface AiAnalysisReportData {
   recommendationExplanationAr: string;
   limitationsDisclaimer: string;
   limitationsDisclaimerAr: string;
-  // Specific for T-Shirt
   tshirtSpecs?: {
     imageResolution: string;
     dominantColors: string[];
@@ -81,21 +107,27 @@ export interface EgyptianManufacturer {
   badgeTitleAr: string;
   logo: string;
   bannerImage: string;
-  governorate: 'Cairo' | 'Giza' | 'Alexandria' | 'Sharqia' | 'Qalyubia' | 'Port Said' | 'Suez';
+  governorate: 'Cairo' | 'Giza' | 'Alexandria' | 'Sharqia' | 'Qalyubia' | 'Port Said' | 'Suez' | string;
   governorateAr: string;
-  city: string; // e.g., '10th of Ramadan', '6th of October', 'Borg El Arab', 'Maadi'
+  city: string;
   cityAr: string;
+  latitude?: number | null;
+  longitude?: number | null;
   rating: number;
   reviewCount: number;
   verified: boolean;
+  isDemo?: boolean;
+  approvalStatus?: string;
   categories: ManufacturingCategory[];
   supportedMaterials: string[];
   supportedFormats: string[];
   machines: { name: string; specs: string }[];
   minOrderQty: number;
   indicativeStartingPriceEgp: number;
-  matchScore?: number; // Calculated dynamically based on project specs
+  matchScore?: number;
+  distanceKm?: number | null;
   matchReasons?: string[];
+  matchReasonsAr?: string[];
   leadTimeDays: number;
   contact: {
     phone: string;
@@ -110,17 +142,23 @@ export interface Quotation {
   id: string;
   projectId: string;
   projectName: string;
+  projectCategory?: ManufacturingCategory;
+  projectFileName?: string;
+  hasRealFile?: boolean;
   manufacturerId: string;
   manufacturerName: string;
   manufacturerCity: string;
+  requestedQuantity?: number;
+  customerNotes?: string;
   unitPriceEgp: number;
   totalPriceEgp: number;
+  additionalFeesEgp?: number;
   durationDays: number;
   material: string;
   finishing: string;
   validUntil: string;
   manufacturerNotes: string;
-  status: 'pending' | 'accepted' | 'rejected';
+  status: 'requested' | 'pending' | 'accepted' | 'rejected';
   submittedDate: string;
 }
 
@@ -150,7 +188,7 @@ export interface OrderItem {
   totalPriceEgp: number;
   status: OrderStatus;
   statusUpdatedAt: string;
-  shippingPartner: string; // 'Bosta Express' | 'Aramex Egypt' | 'Factory Pickup'
+  shippingPartner: string;
   trackingCode: string;
   paymentMethod: 'Paymob Card' | 'Fawry Pay' | 'InstaPay' | 'Cash on Delivery';
   paymentStatus: 'paid' | 'pending' | 'refunded';
@@ -170,6 +208,8 @@ export interface Project {
   material: string;
   color?: string;
   status: 'analyzed' | 'quoted' | 'ordered';
+  hasRealFile?: boolean;
+  engineMode?: 'gemini-ai' | 'deterministic-fallback' | string;
   analysis: AiAnalysisReportData;
   costEstimate: CostEstimateBreakdown;
   selectedManufacturerId?: string;

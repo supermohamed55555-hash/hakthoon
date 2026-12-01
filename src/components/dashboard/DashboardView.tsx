@@ -22,51 +22,61 @@ import {
   Shirt
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { Project, OrderStatus } from '../../types';
+import { ManufacturerPortal } from './ManufacturerPortal';
 
 export const DashboardView: React.FC = () => {
   const { 
     userRole, 
+    currentUser,
     projects, 
     setActiveProject, 
     setActiveView, 
     setIsUploadOpen, 
     quotations, 
     orders, 
-    updateOrderStatus,
-    t, 
-    language 
+    t
   } = useApp();
-
-  const [activeTab, setActiveTab] = useState<'overview' | 'projects' | 'orders' | 'capacity'>('overview');
 
   // Customer Dashboard
   if (userRole === 'customer') {
+    const initials = (currentUser?.fullName || 'KM').slice(0, 2).toUpperCase();
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-in fade-in duration-300">
-        {/* Welcome Banner */}
-        <div className="p-6 rounded-3xl bg-white border border-outline-variant shadow-subtle flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-8 py-8 space-y-8">
+        {/* Welcome Banner + Quick Actions */}
+        <div className="p-6 rounded-2xl bg-white border border-outline-variant shadow-subtle flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-2xl bg-burgundy-container text-burgundy flex items-center justify-center font-heading font-black text-lg">
-              KM
+            <div className="w-12 h-12 rounded-xl bg-burgundy-container text-burgundy flex items-center justify-center font-heading font-black text-lg">
+              {initials}
             </div>
             <div>
               <h1 className="text-xl font-heading font-extrabold text-charcoal">
-                {t('Welcome back, Karim Mostafa', 'أهلاً بك مجدداً، كريم مصطفى')}
+                {t(`Welcome back, ${currentUser?.fullName || 'Customer'}`, `أهلاً بك، ${currentUser?.fullName || 'عميلنا العزيز'}`)}
               </h1>
               <p className="text-xs text-charcoal-muted mt-0.5">
-                {t('AeroMech Startup • Cairo, Egypt • Customer Account', 'شركة إيروميك للروبوتات • القاهرة، مصر • حساب عميل')}
+                {currentUser?.companyName || 'Masna3ak Maker'} • {currentUser?.city || 'Cairo'}, {currentUser?.governorate || 'Egypt'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               onClick={() => setIsUploadOpen(true)}
-              className="px-4 py-2.5 rounded-xl bg-burgundy text-white hover:bg-burgundy-hover font-bold text-xs flex items-center gap-2 shadow-subtle transition-all"
+              className="px-4 py-2.5 rounded-xl bg-burgundy text-white hover:bg-burgundy-hover font-heading font-bold text-xs flex items-center gap-2 transition-colors"
             >
               <Upload className="w-4 h-4 text-sand" />
-              <span>{t('Upload New CAD Design', 'رفع تصميم هندسي جديد')}</span>
+              <span>{t('Upload New Design', 'رفع تصميم جديد')}</span>
+            </button>
+            <button
+              onClick={() => setActiveView('marketplace')}
+              className="px-4 py-2.5 rounded-xl border border-outline-variant bg-canvas hover:bg-white text-charcoal font-heading font-bold text-xs transition-colors"
+            >
+              {t('Find Manufacturers', 'البحث عن مصانع')}
+            </button>
+            <button
+              onClick={() => setActiveView('orders')}
+              className="px-4 py-2.5 rounded-xl border border-outline-variant bg-canvas hover:bg-white text-charcoal font-heading font-bold text-xs transition-colors"
+            >
+              {t('View My Orders', 'عرض طلباتي')}
             </button>
           </div>
         </div>
@@ -213,118 +223,7 @@ export const DashboardView: React.FC = () => {
 
   // Manufacturer Portal / Dashboard
   if (userRole === 'manufacturer') {
-    return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-in fade-in duration-300">
-        {/* Manufacturer Header */}
-        <div className="p-6 rounded-3xl bg-white border border-outline-variant shadow-subtle flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-heading font-black text-lg">
-              ⚙️
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-heading font-extrabold text-charcoal">
-                  Nile Precision Engineering & CNC Portal
-                </h1>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                  {t('Verified Tier-1 Workshop', 'ورشة معتمدة - فئة أولى')}
-                </span>
-              </div>
-              <p className="text-xs text-charcoal-muted mt-0.5">
-                10th of Ramadan Zone B3, Sharqia Governorate • DMG MORI 5-Axis Fleet
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="px-3 py-1.5 rounded-xl bg-canvas border border-outline-variant text-xs font-mono font-bold text-charcoal">
-              Available Spindle Capacity: 65%
-            </span>
-          </div>
-        </div>
-
-        {/* 4 Performance Indicators */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-3xl bg-white border border-outline-variant shadow-subtle">
-            <span className="text-xs text-charcoal-muted block">{t('Incoming RFQ Requests', 'طلبات التسعير الواردة')}</span>
-            <span className="font-heading font-extrabold text-2xl text-charcoal mt-1 block">5</span>
-            <span className="text-[10px] text-amber-700 font-bold mt-1 block">3 new today</span>
-          </div>
-
-          <div className="p-5 rounded-3xl bg-white border border-outline-variant shadow-subtle">
-            <span className="text-xs text-charcoal-muted block">{t('Active Machining Orders', 'أوامر جارية على الماكينات')}</span>
-            <span className="font-heading font-extrabold text-2xl text-charcoal mt-1 block">4</span>
-            <span className="text-[10px] text-emerald-700 font-bold mt-1 block">On schedule</span>
-          </div>
-
-          <div className="p-5 rounded-3xl bg-white border border-outline-variant shadow-subtle">
-            <span className="text-xs text-charcoal-muted block">{t('Monthly Revenue (EGP)', 'إيرادات الشهر الحالي')}</span>
-            <span className="font-heading font-extrabold text-2xl text-charcoal font-mono mt-1 block">
-              142,500 <span className="text-xs font-normal text-charcoal-muted">EGP</span>
-            </span>
-            <span className="text-[10px] text-emerald-700 font-bold mt-1 block">+24% vs last month</span>
-          </div>
-
-          <div className="p-5 rounded-3xl bg-white border border-outline-variant shadow-subtle">
-            <span className="text-xs text-charcoal-muted block">{t('Quality Pass Rate', 'معدل اجتياز فحص الجودة')}</span>
-            <span className="font-heading font-extrabold text-2xl text-emerald-700 mt-1 block">99.2%</span>
-            <span className="text-[10px] text-charcoal-muted mt-1 block">ISO 9001 certified</span>
-          </div>
-        </div>
-
-        {/* Incoming Customer Quotation Requests for Nile Precision */}
-        <div className="p-6 rounded-3xl bg-white border border-outline-variant shadow-subtle space-y-4">
-          <h2 className="text-sm font-heading font-bold text-charcoal flex items-center justify-between">
-            <span>{t('Incoming RFQs & Customer CAD Models to Review', 'طلبات عروض الأسعار ونماذج التصاميم الواردة')}</span>
-            <span className="text-xs text-charcoal-muted font-normal">Auto-checked by Masna3ak DFM Engine</span>
-          </h2>
-
-          <div className="space-y-3">
-            {projects.map((proj) => (
-              <div key={proj.id} className="p-4 rounded-2xl bg-canvas border border-outline-variant flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-burgundy">{proj.id}</span>
-                    <h3 className="font-heading font-bold text-sm text-charcoal">{proj.name}</h3>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                      DFM {proj.analysis.manufacturabilityScore}%
-                    </span>
-                  </div>
-                  <div className="text-xs text-charcoal-muted flex items-center gap-4">
-                    <span>File: <strong className="font-mono text-charcoal">{proj.fileName}</strong></span>
-                    <span>Quantity: <strong className="font-mono text-charcoal">{proj.quantity} pcs</strong></span>
-                    <span>Material: <strong className="text-charcoal">{proj.material}</strong></span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setActiveProject(proj);
-                      setActiveView('analysis');
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-outline-variant bg-white text-xs font-bold text-charcoal hover:bg-canvas"
-                  >
-                    {t('Inspect 3D Geometry', 'فحص النموذج 3D')}
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setActiveProject(proj);
-                      setActiveView('quotations');
-                    }}
-                    className="px-4 py-1.5 rounded-xl bg-burgundy hover:bg-burgundy-hover text-white text-xs font-bold shadow-xs flex items-center gap-1.5"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{t('Submit Binding Quote', 'تقديم عرض سعر')}</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
+    return <ManufacturerPortal />;
   }
 
   // Admin Dashboard

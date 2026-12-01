@@ -1,472 +1,543 @@
 import React, { useState } from 'react';
-import { 
-  X, 
-  Upload, 
-  FileCode, 
-  CheckCircle2, 
-  AlertCircle, 
-  Sparkles, 
-  Box, 
-  Cpu, 
-  Shirt, 
+import {
+  X,
+  Upload,
+  FileCode,
+  Sparkles,
+  Box,
+  Cpu,
+  Shirt,
   ArrowRight,
-  Layers,
-  Info
+  AlertCircle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { ManufacturingCategory, Project } from '../../types';
+import { ManufacturingCategory } from '../../types';
+import { platformApi } from '../../services/api';
+
+const ALLOWED_EXTENSIONS: Record<ManufacturingCategory, string[]> = {
+  '3d-printing': ['.stl', '.obj'],
+  'cnc-machining': ['.step', '.stp', '.stl'],
+  'tshirt-printing': ['.png', '.jpg', '.jpeg', '.svg', '.pdf'],
+};
+
+/** Generate a real valid binary STL mesh (extruded L-bracket / block) for instant testing. */
+function createSampleBinaryStlFile(): File {
+  const triangles: Array<[[number, number, number], [number, number, number], [number, number, number]]> = [];
+  const addBox = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    const p = [
+      [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+      [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+    ] as [number, number, number][];
+    const quads: [number, number, number, number][] = [
+      [0, 3, 2, 1], // bottom
+      [4, 5, 6, 7], // top
+      [0, 1, 5, 4], // front
+      [2, 3, 7, 6], // back
+      [0, 4, 7, 3], // left
+      [1, 2, 6, 5], // right
+    ];
+    for (const [a, b, c, d] of quads) {
+      triangles.push([p[a], p[b], p[c]]);
+      triangles.push([p[a], p[c], p[d]]);
+    }
+  };
+
+  addBox(0, 0, 0, 80, 40, 12);
+  addBox(0, 0, 12, 18, 40, 48);
+
+  const buf = new ArrayBuffer(84 + triangles.length * 50);
+  const view = new DataView(buf);
+  view.setUint32(80, triangles.length, true);
+
+  let offset = 84;
+  for (const [v1, v2, v3] of triangles) {
+    view.setFloat32(offset + 12, v1[0], true);
+    view.setFloat32(offset + 16, v1[1], true);
+    view.setFloat32(offset + 20, v1[2], true);
+    view.setFloat32(offset + 24, v2[0], true);
+    view.setFloat32(offset + 28, v2[1], true);
+    view.setFloat32(offset + 32, v2[2], true);
+    view.setFloat32(offset + 36, v3[0], true);
+    view.setFloat32(offset + 40, v3[1], true);
+    view.setFloat32(offset + 44, v3[2], true);
+    offset += 50;
+  }
+
+  return new File([buf], 'Masna3ak_Mounting_Bracket_L80.stl', { type: 'model/stl' });
+}
+
+/** Generate a real valid PNG artwork file via HTML5 canvas for instant testing. */
+function createSamplePngFile(): Promise<File> {
+  return new Promise((resolve) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1600;
+    canvas.height = 1600;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 1600, 1600);
+
+    ctx.fillStyle = '#7A0F2E';
+    ctx.beginPath();
+    ctx.arc(800, 720, 420, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#E8DCC6';
+    ctx.lineWidth = 36;
+    ctx.strokeRect(260, 260, 1080, 1080);
+
+    ctx.fillStyle = '#FAF7F2';
+    ctx.font = 'bold 150px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('MASNA3AK', 800, 750);
+    ctx.font = 'bold 72px monospace';
+    ctx.fillStyle = '#E8DCC6';
+    ctx.fillText('EGYPT FAB 2026', 800, 880);
+
+    canvas.toBlob((blob) => {
+      resolve(new File([blob!], 'Masna3ak_Graphic_Logo_1600px.png', { type: 'image/png' }));
+    }, 'image/png');
+  });
+}
+
+function createSampleStepFile(): File {
+  const stepContent = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Masna3ak Demo CNC Manifold'),'2;1');
+FILE_NAME('Hydraulic_Manifold_6061.step','2026-12-01T12:00:00',('Engineer'),('Masna3ak'),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#10=PRODUCT('Hydraulic_Manifold','Hydraulic_Manifold','',(#20));
+ENDSEC;
+END-ISO-10303-21;
+`;
+  return new File([stepContent], 'Hydraulic_Manifold_6061.step', { type: 'application/step' });
+}
 
 export const UploadModal: React.FC = () => {
-  const { isUploadOpen, setIsUploadOpen, addNewProject, t, language } = useApp();
+  const { isUploadOpen, setIsUploadOpen, addNewProject, isAuthenticated, openAuth, t } = useApp();
 
   const [category, setCategory] = useState<ManufacturingCategory>('3d-printing');
   const [projectName, setProjectName] = useState('');
   const [projectDescription, setProjectDescription] = useState('');
-  const [quantity, setQuantity] = useState(1);
-  const [material, setMaterial] = useState('PLA+ High Speed');
+  const [quantity, setQuantity] = useState(4);
+  const [material, setMaterial] = useState('Carbon Fiber Nylon (PA-CF)');
   const [color, setColor] = useState('Matte Black');
-  const [precision, setPrecision] = useState('±0.05 mm (Standard Precision)');
+  const [intendedApplication, setIntendedApplication] = useState('Functional Mechanical Prototype');
+  const [precision, setPrecision] = useState('±0.05 mm');
+  const [cncRequirements, setCncRequirements] = useState('Deburr all sharp edges, Type II anodizing');
   const [tshirtFabric, setTshirtFabric] = useState('100% Egyptian Combed Cotton (220 GSM)');
-  const [tshirtColor, setTshirtColor] = useState('Deep Space Navy');
-  const [printLocation, setPrintLocation] = useState('Front Chest (A3 300x400mm)');
+  const [tshirtColor, setTshirtColor] = useState('Deep Navy');
+  const [printLocation, setPrintLocation] = useState('Front Center Chest');
+  const [numberOfColors, setNumberOfColors] = useState(3);
+  const [printSize, setPrintSize] = useState('Large Chest (30x40 cm)');
+  const [instructions, setInstructions] = useState('');
 
-  const [uploadedFile, setUploadedFile] = useState<{ name: string; size: string } | null>(null);
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanStep, setScanStep] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!isUploadOpen) return null;
 
-  // Quick preset loader for hackathon judges & instant demo
-  const loadPreset = (presetType: ManufacturingCategory) => {
-    setCategory(presetType);
-    if (presetType === '3d-printing') {
-      setProjectName('Aerospace Drone Motor Arm & Strut');
-      setProjectDescription('Lightweight carbon-reinforced motor mount for quadcopter telemetry payload.');
-      setMaterial('Carbon Fiber Nylon (PA-CF)');
-      setColor('Tactical Matte Black');
-      setQuantity(4);
-      setUploadedFile({ name: 'Quadcopter_Motor_Arm_Rev3.stl', size: '14.8 MB' });
-    } else if (presetType === 'cnc-machining') {
-      setProjectName('Precision Hydraulic Valve Manifold Block');
-      setProjectDescription('Custom CNC machined 6061 manifold with O-ring sealing grooves and sensor ports.');
-      setMaterial('Aluminum 6061-T6 (Mil-Spec Anodized)');
-      setPrecision('±0.005 mm (High Precision)');
-      setQuantity(10);
-      setUploadedFile({ name: 'Hydraulic_Manifold_Block_6061.step', size: '32.4 MB' });
-    } else {
-      setProjectName('Hackathon Cairo 2026 Official Tech Tee');
-      setProjectDescription('Bilingual typography and circuitry vector artwork for attendee conference t-shirts.');
-      setTshirtFabric('100% Egyptian Combed Cotton (220 GSM Heavyweight)');
-      setTshirtColor('Deep Navy (#142B45)');
-      setPrintLocation('Front Center Chest');
-      setQuantity(50);
-      setUploadedFile({ name: 'Masna3ak_Hackathon_Graphic_Print.png', size: '8.2 MB' });
+  const validateAndAttachFile = (file: File, targetCat: ManufacturingCategory) => {
+    setErrorMsg(null);
+    const ext = `.${file.name.split('.').pop()?.toLowerCase() || ''}`;
+    if (!ALLOWED_EXTENSIONS[targetCat].includes(ext)) {
+      setErrorMsg(
+        `Invalid file extension ${ext} for ${targetCat}. Allowed: ${ALLOWED_EXTENSIONS[targetCat].join(', ')}`
+      );
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      setErrorMsg('File exceeds 50 MB maximum upload limit.');
+      return;
+    }
+    setSelectedFile(file);
+    if (!projectName) {
+      setProjectName(file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' '));
     }
   };
 
-  const handleStartScan = (e: React.FormEvent) => {
+  const handleCategorySwitch = (nextCat: ManufacturingCategory) => {
+    setCategory(nextCat);
+    setSelectedFile(null);
+    setErrorMsg(null);
+    if (nextCat === '3d-printing') {
+      setMaterial('Carbon Fiber Nylon (PA-CF)');
+      setQuantity(4);
+    } else if (nextCat === 'cnc-machining') {
+      setMaterial('Aluminum 6061-T6');
+      setQuantity(10);
+    } else {
+      setMaterial('100% Egyptian Combed Cotton (220 GSM)');
+      setQuantity(25);
+    }
+  };
+
+  const handleLoadSampleFile = async (targetCat: ManufacturingCategory) => {
+    handleCategorySwitch(targetCat);
+    if (targetCat === '3d-printing') {
+      const f = createSampleBinaryStlFile();
+      setProjectName('L-Bracket Structural Mount');
+      setProjectDescription('Load-bearing 80mm mounting bracket for industrial sensor housing.');
+      setSelectedFile(f);
+    } else if (targetCat === 'cnc-machining') {
+      const f = createSampleStepFile();
+      setProjectName('CNC Hydraulic Valve Manifold');
+      setProjectDescription('Machined Aluminum 6061 manifold with precision fluid ports.');
+      setSelectedFile(f);
+    } else {
+      const f = await createSamplePngFile();
+      setProjectName('Masna3ak Tech Summit Tee');
+      setProjectDescription('Official event graphic print on 220 GSM combed Egyptian cotton.');
+      setSelectedFile(f);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadedFile) {
-      setUploadedFile({ name: `${projectName.replace(/\s+/g, '_')}_design.stl`, size: '12.5 MB' });
+    setErrorMsg(null);
+
+    if (!isAuthenticated) {
+      setIsUploadOpen(false);
+      openAuth('login');
+      return;
     }
 
-    setIsScanning(true);
-    setScanStep(language === 'ar' ? 'جاري فحص سلامة الشبكة الهندسية (Watertight)...' : 'Checking mesh watertightness & topology...');
+    if (!selectedFile) {
+      setErrorMsg(t('Please choose a design file or generate a sample file first.', 'يرجى اختيار ملف تصميم أو توليد ملف اختبار أولاً.'));
+      return;
+    }
 
-    setTimeout(() => {
-      setScanStep(language === 'ar' ? 'حساب الحجم والكتلة والجدران النحيفة (DFM Heatmap)...' : 'Calculating volume, mass & thin wall limits...');
-    }, 700);
+    setIsSubmitting(true);
+    setUploadProgress(5);
 
-    setTimeout(() => {
-      setScanStep(language === 'ar' ? 'مطابقة متطلبات التصنيع مع ورش العاشر من رمضان وبرج العرب...' : 'Matching with Egyptian manufacturing machine limits...');
-    }, 1400);
+    try {
+      const fd = new FormData();
+      fd.append('file', selectedFile);
+      fd.append('category', category);
+      fd.append('title', projectName.trim() || selectedFile.name);
+      fd.append('description', projectDescription.trim());
+      fd.append('quantity', String(quantity));
+      fd.append('material', category === 'tshirt-printing' ? tshirtFabric : material);
+      fd.append('color', category === 'tshirt-printing' ? tshirtColor : color);
+      fd.append('instructions', instructions.trim());
 
-    setTimeout(() => {
-      setIsScanning(false);
+      const categorySpecs =
+        category === '3d-printing'
+          ? { intendedApplication }
+          : category === 'cnc-machining'
+          ? { precision, cncRequirements }
+          : { fabricType: tshirtFabric, tshirtColor, printLocation, numberOfColors, printSize };
+
+      fd.append('categorySpecs', JSON.stringify(categorySpecs));
+
+      const { project } = await platformApi.uploadProjectWithProgress(fd, (pct) => {
+        setUploadProgress(pct);
+      });
+
       setIsUploadOpen(false);
-
-      // Create new project with AI analysis
-      const newProj: Project = {
-        id: `PRJ-${Math.floor(1000 + Math.random() * 9000)}`,
-        name: projectName || 'Custom Mechanical Component',
-        description: projectDescription || 'Engineered functional assembly part.',
-        category,
-        fileName: uploadedFile?.name || 'Model_V1.stl',
-        fileSize: uploadedFile?.size || '12.4 MB',
-        uploadedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-        quantity,
-        material: category === 'tshirt-printing' ? tshirtFabric : material,
-        color: category === 'tshirt-printing' ? tshirtColor : color,
-        status: 'analyzed',
-        analysis: {
-          projectId: `PRJ-${Math.floor(1000 + Math.random() * 9000)}`,
-          category,
-          fileName: uploadedFile?.name || 'Model_V1.stl',
-          fileSizeBytes: 13000000,
-          uploadedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-          geometry: {
-            dimensions: { x: 130.5, y: 75.0, z: 32.0, unit: 'mm' },
-            volumeCm3: 88.4,
-            surfaceAreaCm2: 240.0,
-            meshStatus: 'Watertight (Manifold)',
-            triangleCount: 96400,
-            nonManifoldEdges: 0,
-            degenerateFaces: 0,
-            overhangAreaPercentage: 12.5,
-            minWallThicknessMm: 1.1,
-            boundingBoxMm: '130.5 × 75.0 × 32.0 mm'
-          },
-          issues: [
-            {
-              id: 'DFM-GEN-01',
-              name: 'Slight Wall Thinning Near Mounting Base',
-              titleAr: 'ترقق طفيف بالجدار قرب قاعدة التثبيت',
-              severity: 'warning',
-              description: 'Local wall thickness measures 1.1mm. Recommended 1.5mm for dynamic mechanical stress.',
-              descriptionAr: 'سُمك الجدار 1.1 مم في منطقة التثبيت، ويُفضل 1.5 مم لتحمل الإجهاد الميكانيكي المستمر.',
-              whyItMatters: 'Prevents thread stripping under torque load.',
-              whyItMattersAr: 'يمنع تفويت القلاووظ عند ربط المسامير بقوة عزم عالية.',
-              suggestedCorrection: 'Add a 0.5mm outer boss collar around the holes.',
-              suggestedCorrectionAr: 'إضافة شفة تدعيم خارجية بسُمك 0.5 مم حول الثقوب.'
-            }
-          ],
-          manufacturabilityScore: 91,
-          recommendedMethod: category === '3d-printing' ? 'FDM Industrial (PA-CF / PETG)' : category === 'cnc-machining' ? '4-Axis CNC Milling' : 'Digital DTG Printing',
-          recommendedMethodAr: category === '3d-printing' ? 'طباعة صناعية ثلاثية الأبعاد FDM' : category === 'cnc-machining' ? 'تفريز آلي CNC رباعي المحاور' : 'طباعة DTG رقمية على النسيج',
-          alternativeMethod: 'CNC Aluminum Billet',
-          alternativeMethodAr: 'تفريز سبائك ألومنيوم',
-          recommendationExplanation: 'Optimal balance of manufacturing speed, unit price in EGP, and structural rigidity.',
-          recommendationExplanationAr: 'أفضل توازن بين سرعة الإنتاج، التكلفة بالجنيه المصري، والمتانة الميكانيكية.',
-          limitationsDisclaimer: 'Automated AI geometric check completed without structural finite element loading.',
-          limitationsDisclaimerAr: 'الفحص آلي لمقاييس وسلامة الملف الهندسي ولا يغني عن اختبارات الأحمال الحقيقية.'
-        },
-        costEstimate: {
-          materialCostEgp: 240,
-          machineTimeCostEgp: 380,
-          setupCostEgp: 90,
-          finishingCostEgp: 50,
-          volumeDiscountEgp: 60,
-          unitPriceEgp: 700,
-          totalPriceEgp: 700 * quantity,
-          estimatedLeadDays: 3,
-          currency: 'EGP'
-        }
-      };
-
-      addNewProject(newProj);
-    }, 2200);
+      setSelectedFile(null);
+      setUploadProgress(0);
+      addNewProject(project);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Upload or inspection failed.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-charcoal/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-canvas-card border border-outline-variant rounded-3xl max-w-2xl w-full shadow-elevated overflow-hidden animate-in zoom-in-95 duration-200 my-8">
+    <div className="fixed inset-0 z-50 bg-charcoal/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white border border-outline-variant rounded-2xl max-w-2xl w-full shadow-elevated overflow-hidden my-6">
         {/* Header */}
-        <div className="p-6 border-b border-outline-variant bg-canvas flex items-center justify-between">
+        <div className="p-5 border-b border-outline-variant bg-canvas flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-burgundy flex items-center justify-center text-white">
               <Upload className="w-5 h-5 text-sand" />
             </div>
             <div>
-              <h2 className="text-lg font-heading font-bold text-charcoal">
-                {t('Upload Engineering Design', 'رفع ملف التصميم الهندسي')}
+              <h2 className="text-base font-heading font-bold text-charcoal">
+                {t('Upload Manufacturing Design', 'رفع ملف التصميم للتصنيع')}
               </h2>
               <p className="text-xs text-charcoal-muted">
-                {t('Instant AI manufacturability check & Egyptian cost estimate', 'فحص آلي لقابلية التصنيع وحساب فوري للتكلفة بالجنيه المصري')}
+                {t('Validates file bytes, inspects geometry/artwork, and estimates EGP cost', 'فحص فعلي للملف وتقدير التكلفة بالجنيه المصري')}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={() => setIsUploadOpen(false)}
-            className="p-2 rounded-xl text-charcoal-muted hover:bg-white hover:text-charcoal transition-colors"
+            className="p-2 rounded-xl text-charcoal-muted hover:bg-white hover:text-charcoal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Quick Demo Presets Banner */}
-        <div className="bg-burgundy-container/50 px-6 py-3 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-burgundy-dark">
-            <Sparkles className="w-4 h-4 text-burgundy" />
-            <span>{t('Hackathon Demo Presets (1-Click Test):', 'نماذج اختبار سريعة للتحكيم والتجربة:')}</span>
+        {/* 1-Click Real Binary Sample File Generator */}
+        <div className="bg-burgundy-container px-5 py-2.5 border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-heading font-bold text-burgundy-dark">
+            <Sparkles className="w-3.5 h-3.5 text-burgundy" />
+            <span>{t('Generate Real Test File:', 'توليد ملف حقيقي للتجربة:')}</span>
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => loadPreset('3d-printing')}
-              className="px-2.5 py-1 rounded-lg bg-white border border-burgundy/20 text-[11px] font-bold text-burgundy hover:bg-burgundy hover:text-white transition-all"
+              onClick={() => handleLoadSampleFile('3d-printing')}
+              className="px-2.5 py-1 rounded-lg bg-white border border-burgundy/20 text-[11px] font-mono font-bold text-burgundy hover:bg-burgundy hover:text-white transition-colors"
             >
-              Drone STL
+              Sample .STL
             </button>
             <button
               type="button"
-              onClick={() => loadPreset('cnc-machining')}
-              className="px-2.5 py-1 rounded-lg bg-white border border-burgundy/20 text-[11px] font-bold text-burgundy hover:bg-burgundy hover:text-white transition-all"
+              onClick={() => handleLoadSampleFile('cnc-machining')}
+              className="px-2.5 py-1 rounded-lg bg-white border border-burgundy/20 text-[11px] font-mono font-bold text-burgundy hover:bg-burgundy hover:text-white transition-colors"
             >
-              CNC STEP
+              Sample .STEP
             </button>
             <button
               type="button"
-              onClick={() => loadPreset('tshirt-printing')}
-              className="px-2.5 py-1 rounded-lg bg-white border border-burgundy/20 text-[11px] font-bold text-burgundy hover:bg-burgundy hover:text-white transition-all"
+              onClick={() => handleLoadSampleFile('tshirt-printing')}
+              className="px-2.5 py-1 rounded-lg bg-white border border-burgundy/20 text-[11px] font-mono font-bold text-burgundy hover:bg-burgundy hover:text-white transition-colors"
             >
-              T-Shirt Artwork
+              Sample .PNG
             </button>
           </div>
         </div>
 
-        {/* Upload Form */}
-        <form onSubmit={handleStartScan} className="p-6 space-y-5">
-          {/* Category Selector Tabs */}
-          <div>
-            <label className="block text-xs font-bold text-charcoal mb-2">
-              {t('Manufacturing Category', 'تصنيف التصنيع المطلوب')}
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setCategory('3d-printing')}
-                className={`p-3 rounded-2xl border text-center transition-all ${
-                  category === '3d-printing'
-                    ? 'border-burgundy bg-burgundy-container text-burgundy font-bold shadow-xs'
-                    : 'border-outline-variant bg-canvas hover:bg-white text-charcoal'
-                }`}
-              >
-                <Box className="w-5 h-5 mx-auto mb-1.5" />
-                <div className="text-xs font-heading font-bold">{t('3D Printing', 'طباعة ثلاثية الأبعاد')}</div>
-                <div className="text-[10px] text-charcoal-muted">STL, OBJ, 3MF</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCategory('cnc-machining')}
-                className={`p-3 rounded-2xl border text-center transition-all ${
-                  category === 'cnc-machining'
-                    ? 'border-burgundy bg-burgundy-container text-burgundy font-bold shadow-xs'
-                    : 'border-outline-variant bg-canvas hover:bg-white text-charcoal'
-                }`}
-              >
-                <Cpu className="w-5 h-5 mx-auto mb-1.5" />
-                <div className="text-xs font-heading font-bold">{t('CNC Machining', 'تشغيل وتفريز CNC')}</div>
-                <div className="text-[10px] text-charcoal-muted">STEP, STP, STL</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCategory('tshirt-printing')}
-                className={`p-3 rounded-2xl border text-center transition-all ${
-                  category === 'tshirt-printing'
-                    ? 'border-burgundy bg-burgundy-container text-burgundy font-bold shadow-xs'
-                    : 'border-outline-variant bg-canvas hover:bg-white text-charcoal'
-                }`}
-              >
-                <Shirt className="w-5 h-5 mx-auto mb-1.5" />
-                <div className="text-xs font-heading font-bold">{t('T-Shirt Printing', 'طباعة تيشرتات')}</div>
-                <div className="text-[10px] text-charcoal-muted">PNG, SVG, PDF</div>
-              </button>
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-mfg-error-bg border border-mfg-error/30 text-mfg-error text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
             </div>
+          )}
+
+          {/* Category Tabs */}
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { id: '3d-printing' as const, icon: Box, en: '3D Printing', ar: 'طباعة 3D', exts: 'STL, OBJ' },
+              { id: 'cnc-machining' as const, icon: Cpu, en: 'CNC Machining', ar: 'تفريز CNC', exts: 'STEP, STP, STL' },
+              { id: 'tshirt-printing' as const, icon: Shirt, en: 'T-Shirt Printing', ar: 'طباعة تيشرت', exts: 'PNG, JPG, SVG, PDF' },
+            ].map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => handleCategorySwitch(cat.id)}
+                className={`p-3 rounded-xl border text-center transition-colors ${
+                  category === cat.id
+                    ? 'border-burgundy bg-burgundy-container text-burgundy font-bold'
+                    : 'border-outline-variant bg-canvas text-charcoal hover:bg-white'
+                }`}
+              >
+                <cat.icon className="w-4 h-4 mx-auto mb-1" />
+                <div className="text-xs font-heading font-bold">{t(cat.en, cat.ar)}</div>
+                <div className="text-[10px] font-mono text-charcoal-muted">{cat.exts}</div>
+              </button>
+            ))}
           </div>
 
-          {/* Drag & Drop Zone */}
-          <div className="relative border-2 border-dashed border-outline hover:border-burgundy rounded-2xl p-6 bg-canvas text-center transition-all">
+          {/* Drag & Drop File Input */}
+          <div className="relative border-2 border-dashed border-outline hover:border-burgundy rounded-xl p-5 bg-canvas text-center transition-colors">
             <input
               type="file"
+              accept={ALLOWED_EXTENSIONS[category].join(',')}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               onChange={(e) => {
-                if (e.target.files && e.target.files[0]) {
-                  const file = e.target.files[0];
-                  setUploadedFile({
-                    name: file.name,
-                    size: `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-                  });
-                  if (!projectName) {
-                    setProjectName(file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' '));
-                  }
+                if (e.target.files?.[0]) {
+                  validateAndAttachFile(e.target.files[0], category);
                 }
               }}
             />
-            {uploadedFile ? (
+            {selectedFile ? (
               <div className="flex items-center justify-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-burgundy-container text-burgundy flex items-center justify-center">
-                  <FileCode className="w-6 h-6" />
+                  <FileCode className="w-5 h-5" />
                 </div>
                 <div className="text-left rtl:text-right">
-                  <div className="text-xs font-bold text-charcoal">{uploadedFile.name}</div>
-                  <div className="text-[11px] text-charcoal-muted font-mono">{uploadedFile.size} • Ready for AI Scan</div>
+                  <div className="text-xs font-heading font-bold text-charcoal">{selectedFile.name}</div>
+                  <div className="text-[11px] font-mono text-charcoal-muted">
+                    {(selectedFile.size / 1024).toFixed(1)} KB • Validated extension
+                  </div>
                 </div>
               </div>
             ) : (
               <div>
-                <Upload className="w-8 h-8 text-burgundy mx-auto mb-2 opacity-80" />
-                <div className="text-xs font-bold text-charcoal">
-                  {t('Drag & drop your CAD or graphic file here, or browse', 'اسحب وأفلت ملف التصميم هنا، أو اضغط للتصفح')}
+                <Upload className="w-7 h-7 text-burgundy mx-auto mb-1.5" />
+                <div className="text-xs font-heading font-bold text-charcoal">
+                  {t('Drag & drop your file here, or click to browse', 'اسحب وأفلت الملف هنا أو اضغط للاختيار')}
                 </div>
-                <div className="text-[11px] text-charcoal-muted mt-1">
-                  {category === '3d-printing'
-                    ? 'Supported formats: .STL, .OBJ, .3MF (Up to 100MB)'
-                    : category === 'cnc-machining'
-                    ? 'Supported formats: .STEP, .STP, .STL (Up to 150MB)'
-                    : 'Supported formats: .PNG, .SVG, .PDF, .AI (High Resolution)'}
+                <div className="text-[11px] font-mono text-charcoal-muted mt-1">
+                  Allowed: {ALLOWED_EXTENSIONS[category].join(', ')} (Max 50 MB)
                 </div>
               </div>
             )}
           </div>
 
-          {/* Project Details Fields */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-charcoal mb-1">
-                {t('Project Title', 'اسم المشروع / القطعة')}
+          {/* Core Project Metadata */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-heading font-semibold text-charcoal mb-1">
+                {t('Project Name', 'اسم المشروع')}
               </label>
               <input
                 type="text"
                 required
                 value={projectName}
                 onChange={(e) => setProjectName(e.target.value)}
-                placeholder={t('e.g., Drone Arm Rev3', 'مثال: ذراع محرك درون Rev3')}
-                className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal focus:border-burgundy focus:outline-none"
+                placeholder={t('e.g. Sensor Mounting Bracket', 'مثال: قاعدة تثبيت حساس')}
+                className="w-full bg-canvas border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal focus:border-burgundy focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-charcoal mb-1">
-                {t('Quantity (Units)', 'الكمية المطلوبة (قطع)')}
+              <label className="block text-xs font-heading font-semibold text-charcoal mb-1">
+                {t('Quantity', 'الكمية')}
               </label>
               <input
                 type="number"
-                min="1"
-                max="5000"
+                min={1}
+                max={10000}
                 value={quantity}
-                onChange={(e) => setQuantity(Number(e.target.value))}
-                className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal font-mono focus:border-burgundy focus:outline-none"
+                onChange={(e) => setQuantity(Math.max(1, Number(e.target.value)))}
+                className="w-full bg-canvas border border-outline-variant rounded-xl px-3 py-2 text-xs font-mono text-charcoal focus:border-burgundy focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Category-Specific Questions */}
+          <div>
+            <label className="block text-xs font-heading font-semibold text-charcoal mb-1">
+              {t('Project Description', 'وصف المشروع')}
+            </label>
+            <input
+              type="text"
+              value={projectDescription}
+              onChange={(e) => setProjectDescription(e.target.value)}
+              placeholder={t('Brief description of intended mechanical or print use...', 'وصف مختصر لاستخدام القطعة أو التصميم...')}
+              className="w-full bg-canvas border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal focus:border-burgundy focus:outline-none"
+            />
+          </div>
+
+          {/* Category-Specific Form Fields */}
           {category === '3d-printing' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-canvas border border-outline-variant">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-canvas border border-outline-variant">
               <div>
-                <label className="block text-xs font-semibold text-charcoal mb-1">
-                  {t('Preferred Filament / Resin Material', 'الخامة المفضلة للطباعة')}
-                </label>
-                <select
-                  value={material}
-                  onChange={(e) => setMaterial(e.target.value)}
-                  className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal"
-                >
-                  <option value="PLA+ High Speed">PLA+ High Speed (Prototyping)</option>
-                  <option value="PETG Structural">PETG Structural (Chemical Resistant)</option>
-                  <option value="Carbon Fiber Nylon (PA-CF)">Carbon Fiber Nylon PA-CF (High Stiffness)</option>
-                  <option value="Engineering Tough Resin">Engineering Tough Resin (Formlabs SLA)</option>
-                  <option value="ABS Industrial">ABS Industrial (Heat Resistant)</option>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Material', 'الخامة')}</label>
+                <select value={material} onChange={(e) => setMaterial(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs">
+                  <option value="PLA+ High Speed">PLA+ High Speed</option>
+                  <option value="PETG Structural">PETG Structural</option>
+                  <option value="Carbon Fiber Nylon (PA-CF)">Carbon Fiber Nylon (PA-CF)</option>
+                  <option value="Engineering Tough Resin">Engineering Tough Resin</option>
+                  <option value="ABS Industrial">ABS Industrial</option>
                 </select>
               </div>
-
               <div>
-                <label className="block text-xs font-semibold text-charcoal mb-1">
-                  {t('Color / Finish', 'اللون والتشطيب')}
-                </label>
-                <input
-                  type="text"
-                  value={color}
-                  onChange={(e) => setColor(e.target.value)}
-                  placeholder="Tactical Black, White, Grey..."
-                  className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal"
-                />
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Color', 'اللون')}</label>
+                <input type="text" value={color} onChange={(e) => setColor(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Application', 'التطبيق')}</label>
+                <input type="text" value={intendedApplication} onChange={(e) => setIntendedApplication(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs" />
               </div>
             </div>
           )}
 
           {category === 'cnc-machining' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-canvas border border-outline-variant">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-canvas border border-outline-variant">
               <div>
-                <label className="block text-xs font-semibold text-charcoal mb-1">
-                  {t('Machining Alloy / Material', 'سبيكة التشغيل المطلوبة')}
-                </label>
-                <select
-                  value={material}
-                  onChange={(e) => setMaterial(e.target.value)}
-                  className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal"
-                >
-                  <option value="Aluminum 6061-T6">Aluminum 6061-T6 (General Engineering)</option>
-                  <option value="Aluminum 7075-T6">Aluminum 7075-T6 (Aerospace Grade)</option>
-                  <option value="Stainless Steel 316L">Stainless Steel 316L (Corrosion Resistant)</option>
-                  <option value="Brass C360">Brass C360 (Bushings & Fittings)</option>
-                  <option value="Delrin / POM Plastic">Delrin / POM Polymer (Low Friction)</option>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Alloy / Material', 'السبيكة')}</label>
+                <select value={material} onChange={(e) => setMaterial(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs">
+                  <option value="Aluminum 6061-T6">Aluminum 6061-T6</option>
+                  <option value="Aluminum 7075-T6">Aluminum 7075-T6</option>
+                  <option value="Stainless Steel 316L">Stainless Steel 316L</option>
+                  <option value="Brass C360">Brass C360</option>
+                  <option value="Delrin / POM Plastic">Delrin / POM Plastic</option>
                 </select>
               </div>
-
               <div>
-                <label className="block text-xs font-semibold text-charcoal mb-1">
-                  {t('Target Tolerance Precision', 'دقة التفاوتات الهندسية (Tolerances)')}
-                </label>
-                <select
-                  value={precision}
-                  onChange={(e) => setPrecision(e.target.value)}
-                  className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal font-mono"
-                >
-                  <option value="±0.1 mm">±0.1 mm (Standard Machining)</option>
-                  <option value="±0.05 mm">±0.05 mm (Precision Aerospace)</option>
-                  <option value="±0.005 mm">±0.005 mm (CMM Certified Ultra-Precision)</option>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Precision', 'الدقة المطلوبة')}</label>
+                <select value={precision} onChange={(e) => setPrecision(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono">
+                  <option value="±0.1 mm">±0.1 mm</option>
+                  <option value="±0.05 mm">±0.05 mm</option>
+                  <option value="±0.005 mm">±0.005 mm</option>
                 </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Machining Notes', 'متطلبات إضافية')}</label>
+                <input type="text" value={cncRequirements} onChange={(e) => setCncRequirements(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs" />
               </div>
             </div>
           )}
 
           {category === 'tshirt-printing' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-canvas border border-outline-variant">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-canvas border border-outline-variant">
               <div>
-                <label className="block text-xs font-semibold text-charcoal mb-1">
-                  {t('Egyptian Fabric Spec', 'نوعية القماش وخامة القطن المصري')}
-                </label>
-                <select
-                  value={tshirtFabric}
-                  onChange={(e) => setTshirtFabric(e.target.value)}
-                  className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal"
-                >
-                  <option value="100% Egyptian Combed Cotton (220 GSM)">100% Egyptian Combed Cotton (220 GSM Heavy)</option>
-                  <option value="French Terry Premium (320 GSM)">French Terry Premium (320 GSM Winter)</option>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Fabric Type', 'نوع القماش')}</label>
+                <select value={tshirtFabric} onChange={(e) => setTshirtFabric(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs">
+                  <option value="100% Egyptian Combed Cotton (220 GSM)">100% Egyptian Combed Cotton (220 GSM)</option>
+                  <option value="Heavyweight French Terry (320 GSM)">Heavyweight French Terry (320 GSM)</option>
                   <option value="Active Dri-Fit Sports Mesh">Active Dri-Fit Sports Mesh</option>
                 </select>
               </div>
-
               <div>
-                <label className="block text-xs font-semibold text-charcoal mb-1">
-                  {t('Print Location & Size', 'موقع وحجم الطباعة')}
-                </label>
-                <select
-                  value={printLocation}
-                  onChange={(e) => setPrintLocation(e.target.value)}
-                  className="w-full bg-white border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal"
-                >
-                  <option value="Front Center Chest (A3 300x400mm)">Front Center Chest (A3 300x400mm)</option>
-                  <option value="Left Chest Pocket Logo">Left Chest Pocket Logo (100x100mm)</option>
-                  <option value="Full Back Print + Left Chest">Full Back Print + Left Chest</option>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('T-Shirt Color', 'لون التيشرت')}</label>
+                <input type="text" value={tshirtColor} onChange={(e) => setTshirtColor(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Print Location', 'موقع الطباعة')}</label>
+                <select value={printLocation} onChange={(e) => setPrintLocation(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs">
+                  <option value="Front Center Chest">Front Center Chest</option>
+                  <option value="Left Chest Pocket">Left Chest Pocket</option>
+                  <option value="Full Back + Front Logo">Full Back + Front Logo</option>
                 </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Colors', 'عدد الألوان')}</label>
+                  <input type="number" min={1} max={12} value={numberOfColors} onChange={(e) => setNumberOfColors(Number(e.target.value))} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-charcoal mb-1">{t('Print Size', 'مقاس الطباعة')}</label>
+                  <input type="text" value={printSize} onChange={(e) => setPrintSize(e.target.value)} className="w-full bg-white border border-outline-variant rounded-lg px-2.5 py-2 text-xs" />
+                </div>
               </div>
             </div>
           )}
 
-          {/* Submit Action */}
-          <div className="pt-2">
-            <button
-              type="submit"
-              disabled={isScanning}
-              className="w-full py-3.5 rounded-2xl bg-burgundy hover:bg-burgundy-hover text-white font-heading font-bold text-xs flex items-center justify-center gap-2 shadow-elevated transition-all disabled:opacity-70"
-            >
-              {isScanning ? (
-                <>
-                  <Sparkles className="w-4 h-4 animate-spin text-sand" />
-                  <span>{scanStep}</span>
-                </>
-              ) : (
-                <>
-                  <span>{t('Run AI DFM Analysis & Cost Estimation', 'بدء الفحص الذكي وحساب التكلفة')}</span>
-                  <ArrowRight className="w-4 h-4 rtl:rotate-180 text-sand" />
-                </>
-              )}
-            </button>
+          <div>
+            <label className="block text-xs font-heading font-semibold text-charcoal mb-1">
+              {t('Additional Manufacturing Instructions', 'تعليمات تصنيع إضافية (اختياري)')}
+            </label>
+            <input
+              type="text"
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              placeholder={t('Threads, infill %, packaging notes...', 'تحديد القلاووظ، نسبة الملء، أو التغليف...')}
+              className="w-full bg-canvas border border-outline-variant rounded-xl px-3 py-2 text-xs text-charcoal focus:border-burgundy focus:outline-none"
+            />
           </div>
+
+          {/* Upload Progress Bar */}
+          {isSubmitting && (
+            <div className="p-3 rounded-xl bg-canvas border border-outline-variant space-y-1.5">
+              <div className="flex justify-between text-xs font-mono font-bold text-burgundy">
+                <span>{t('Uploading & Running Geometry/AI Inspection...', 'جاري الرفع والفحص الهندسي والذكاء الاصطناعي...')}</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-outline-variant overflow-hidden">
+                <div className="h-full bg-burgundy transition-all duration-200" style={{ width: `${uploadProgress}%` }} />
+              </div>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full py-3 rounded-xl bg-burgundy hover:bg-burgundy-hover text-white font-heading font-bold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+          >
+            <span>{t('Upload, Inspect Geometry & Estimate EGP Cost', 'رفع الملف، الفحص الذكي، وحساب التكلفة بالجنيه')}</span>
+            <ArrowRight className="w-4 h-4 rtl:rotate-180 text-sand" />
+          </button>
         </form>
       </div>
     </div>

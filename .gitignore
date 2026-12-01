@@ -11,6 +11,11 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+
+# Runtime database & uploaded CAD files
+server/data/*.db*
+server/uploads/*
 
 # Editor directories and files
 .vscode/*

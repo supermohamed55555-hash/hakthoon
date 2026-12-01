@@ -1,578 +1,803 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { 
-  RotateCw, 
-  Layers, 
-  Grid3X3, 
-  Eye, 
-  Flame, 
-  Compass, 
-  Maximize2, 
-  Minimize2, 
-  AlertTriangle, 
-  CheckCircle2, 
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  RotateCw,
+  Layers,
+  Grid3X3,
+  Eye,
+  Flame,
+  Maximize2,
+  Minimize2,
+  AlertTriangle,
   Info,
-  Sliders,
-  Sparkles,
-  Camera
+  BoxSelect,
 } from 'lucide-react';
 import { ManufacturingCategory, DfmIssue } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { platformApi } from '../../services/api';
 
 interface Model3DViewerProps {
   category: ManufacturingCategory;
+  projectId?: string;
+  fileName?: string;
+  hasRealFile?: boolean;
   issues?: DfmIssue[];
   onSelectIssue?: (issue: DfmIssue) => void;
   selectedIssueId?: string | null;
   height?: string;
-  allowControls?: boolean;
+  initialMode?: 'solid' | 'wireframe' | 'heatmap' | 'slicer';
 }
 
 export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   category,
+  projectId,
+  fileName,
+  hasRealFile = false,
   issues = [],
   onSelectIssue,
   selectedIssueId,
-  height = '480px',
-  allowControls = true
+  height = '430px',
+  initialMode = 'solid',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const { t, language } = useApp();
 
-  // Viewport display modes
-  const [renderMode, setRenderMode] = useState<'solid' | 'wireframe' | 'heatmap' | 'slicer'>('solid');
-  const [materialType, setMaterialType] = useState<string>('default');
-  const [sliceProgress, setSliceProgress] = useState<number>(100);
+  const [renderMode, setRenderMode] = useState<'solid' | 'wireframe' | 'heatmap' | 'slicer'>(initialMode);
+  const [sliceProgress, setSliceProgress] = useState<number>(85);
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
-  const [showDimensions, setShowDimensions] = useState<boolean>(true);
+  const [showBounds, setShowBounds] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [activeHotspot, setActiveHotspot] = useState<DfmIssue | null>(null);
+  const [loadedRealMesh, setLoadedRealMesh] = useState<boolean>(false);
 
-  // Three.js internal references
-  const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const clippingPlaneRef = useRef<THREE.Plane | null>(null);
-  const gridHelperRef = useRef<THREE.GridHelper | null>(null);
   const boxHelperRef = useRef<THREE.BoxHelper | null>(null);
-  const animationFrameIdRef = useRef<number | null>(null);
-
-  // Mouse interaction state
   const isDraggingRef = useRef<boolean>(false);
-  const previousMousePositionRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const previousMouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const targetRotationRef = useRef<{ x: number; y: number }>({ x: 0.08, y: 0.45 });
+  const autoRotateRef = useRef<boolean>(autoRotate);
+
+  useEffect(() => {
+    autoRotateRef.current = autoRotate;
+  }, [autoRotate]);
+
+  useEffect(() => {
+    setRenderMode(initialMode);
+  }, [initialMode]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    // Clean up any existing canvas
+    let cancelled = false;
+    setLoadedRealMesh(false);
+
     while (container.firstChild) {
       container.removeChild(container.firstChild);
     }
 
-    const width = container.clientWidth;
-    const heightPx = container.clientHeight || 480;
+    const width = container.clientWidth || 600;
+    const heightPx = container.clientHeight || 430;
 
-    // 1. Scene setup
+    // 1. Studio Scene & Tone-Mapped Renderer
     const scene = new THREE.Scene();
-    sceneRef.current = scene;
-    scene.background = new THREE.Color(0xFAF7F2); // Off-White design system canvas
+    scene.background = new THREE.Color(0xFAF7F2);
 
-    // 2. Camera setup
-    const camera = new THREE.PerspectiveCamera(45, width / heightPx, 0.1, 1000);
-    camera.position.set(4.5, 3.8, 5.2);
-    camera.lookAt(0, 0, 0);
+    const camera = new THREE.PerspectiveCamera(38, width / heightPx, 0.1, 100);
+    camera.position.set(4.0, 2.7, 4.4);
+    camera.lookAt(0, 0.1, 0);
     cameraRef.current = camera;
 
-    // 3. Renderer setup
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setSize(width, heightPx);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
     renderer.localClippingEnabled = true;
-    rendererRef.current = renderer;
     container.appendChild(renderer.domElement);
 
-    // 4. Lighting setup
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.2);
-    scene.add(ambientLight);
+    // 2. Studio IBL Environment Reflections (gives realistic aluminum/resin/carbon luster)
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
 
-    const dirLight1 = new THREE.DirectionalLight(0xffffff, 2.0);
-    dirLight1.position.set(5, 10, 7);
-    dirLight1.castShadow = true;
-    dirLight1.shadow.mapSize.width = 1024;
-    dirLight1.shadow.mapSize.height = 1024;
-    scene.add(dirLight1);
+    // 3. Key, Fill & Rim Studio Lighting
+    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+    scene.add(ambient);
 
-    const dirLight2 = new THREE.DirectionalLight(0xE8DCC6, 1.0); // Warm Sand rim light
-    dirLight2.position.set(-5, -2, -5);
-    scene.add(dirLight2);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    keyLight.position.set(4.5, 8.5, 5.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
 
-    const pointLight = new THREE.PointLight(0x7A0F2E, 0.8, 15); // Brand burgundy accent rim
-    pointLight.position.set(0, 5, 0);
-    scene.add(pointLight);
+    const fillLight = new THREE.DirectionalLight(0xF5EFE6, 0.85);
+    fillLight.position.set(-5, 3, -3);
+    scene.add(fillLight);
 
-    // 5. Build Platform / Grid
-    const grid = new THREE.GridHelper(8, 20, 0xC8C6C2, 0xE5E2DD);
-    grid.position.y = -1.2;
+    // 4. Precision CAD Build Plate Pedestal + Soft Ground Shadow
+    const floorY = -1.1;
+    const shadowFloor = new THREE.Mesh(
+      new THREE.CircleGeometry(3.2, 64),
+      new THREE.ShadowMaterial({ opacity: 0.14 })
+    );
+    shadowFloor.rotation.x = -Math.PI / 2;
+    shadowFloor.position.y = floorY + 0.002;
+    shadowFloor.receiveShadow = true;
+    scene.add(shadowFloor);
+
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.38, 2.41, 72),
+      new THREE.MeshBasicMaterial({ color: 0xC8C6C2, side: THREE.DoubleSide })
+    );
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = floorY + 0.004;
+    scene.add(outerRing);
+
+    const innerRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.48, 1.5, 64),
+      new THREE.MeshBasicMaterial({ color: 0xE5E2DD, side: THREE.DoubleSide })
+    );
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.y = floorY + 0.003;
+    scene.add(innerRing);
+
+    const grid = new THREE.GridHelper(6.4, 20, 0xD7D4CE, 0xEAE7E1);
+    grid.position.y = floorY;
     scene.add(grid);
-    gridHelperRef.current = grid;
 
-    // Clipping plane for layer slicer
     const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 10);
     clippingPlaneRef.current = clipPlane;
 
-    // 6. Build Category-Specific 3D Geometry
     const modelGroup = new THREE.Group();
     modelGroupRef.current = modelGroup;
     scene.add(modelGroup);
 
-    buildCategoryGeometry(modelGroup, category, clipPlane);
-
-    // Bounding box cage
-    const boxHelper = new THREE.BoxHelper(modelGroup, 0x7A0F2E);
+    const boxHelper = new THREE.BoxHelper(modelGroup, 0x9C9892);
+    boxHelper.visible = showBounds;
     scene.add(boxHelper);
     boxHelperRef.current = boxHelper;
 
-    // 7. Render Loop
-    let lastTime = performance.now();
-    const animate = () => {
-      animationFrameIdRef.current = requestAnimationFrame(animate);
+    const addCadEdges = (mesh: THREE.Mesh, threshold = 24) => {
+      const edges = new THREE.EdgesGeometry(mesh.geometry, threshold);
+      const line = new THREE.LineSegments(
+        edges,
+        new THREE.LineBasicMaterial({ color: 0x2D2D2D, transparent: true, opacity: 0.22 })
+      );
+      mesh.add(line);
+    };
 
-      const currentTime = performance.now();
-      const delta = (currentTime - lastTime) / 1000;
-      lastTime = currentTime;
+    const seatOnPedestal = (group: THREE.Group) => {
+      group.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(group);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
 
-      if (autoRotate && modelGroupRef.current && !isDraggingRef.current) {
-        modelGroupRef.current.rotation.y += delta * 0.4;
-        if (boxHelperRef.current) {
-          boxHelperRef.current.update();
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const scaleFactor = 2.45 / maxDim;
+      group.scale.setScalar(scaleFactor);
+
+      group.updateMatrixWorld(true);
+      const scaledBox = new THREE.Box3().setFromObject(group);
+      const scaledCenter = new THREE.Vector3();
+      scaledBox.getCenter(scaledCenter);
+
+      group.position.x -= scaledCenter.x;
+      group.position.z -= scaledCenter.z;
+      group.position.y += floorY - scaledBox.min.y + 0.03;
+      boxHelper.update();
+    };
+
+    const loadModel = async () => {
+      const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+      if (hasRealFile && projectId) {
+        try {
+          const { buffer } = await platformApi.fetchProjectFileBuffer(projectId);
+          if (cancelled) return;
+
+          if (ext === 'stl') {
+            const loader = new STLLoader();
+            const geometry = loader.parse(buffer);
+            geometry.computeVertexNormals();
+            const mat = new THREE.MeshStandardMaterial({
+              color: category === 'cnc-machining' ? 0xCFD7DF : 0x565D66,
+              roughness: category === 'cnc-machining' ? 0.28 : 0.42,
+              metalness: category === 'cnc-machining' ? 0.78 : 0.25,
+              clippingPlanes: [clipPlane],
+              clipShadows: true,
+            });
+            const mesh = new THREE.Mesh(geometry, mat);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            addCadEdges(mesh, 26);
+            modelGroup.add(mesh);
+            seatOnPedestal(modelGroup);
+            setLoadedRealMesh(true);
+            return;
+          }
+
+          if (ext === 'obj') {
+            const loader = new OBJLoader();
+            const text = new TextDecoder().decode(buffer);
+            const objGroup = loader.parse(text);
+            objGroup.traverse((child) => {
+              if (child instanceof THREE.Mesh) {
+                child.geometry.computeVertexNormals();
+                child.material = new THREE.MeshStandardMaterial({
+                  color: 0xCFD7DF,
+                  roughness: 0.35,
+                  metalness: 0.45,
+                  clippingPlanes: [clipPlane],
+                });
+                child.castShadow = true;
+                addCadEdges(child, 26);
+              }
+            });
+            modelGroup.add(objGroup);
+            seatOnPedestal(modelGroup);
+            setLoadedRealMesh(true);
+            return;
+          }
+
+          if ((ext === 'png' || ext === 'jpg' || ext === 'jpeg') && category === 'tshirt-printing') {
+            const blob = new Blob([buffer]);
+            const url = URL.createObjectURL(blob);
+            const tex = new THREE.TextureLoader().load(url, () => URL.revokeObjectURL(url));
+            tex.colorSpace = THREE.SRGBColorSpace;
+            buildPrecisionGeometry(modelGroup, category, clipPlane, addCadEdges, tex);
+            seatOnPedestal(modelGroup);
+            setLoadedRealMesh(true);
+            return;
+          }
+        } catch {
+          // Fallback to category procedural assembly
         }
       }
 
-      renderer.render(scene, camera);
+      if (!cancelled) {
+        buildPrecisionGeometry(modelGroup, category, clipPlane, addCadEdges);
+        seatOnPedestal(modelGroup);
+      }
     };
 
+    loadModel();
+
+    let frameId = 0;
+    let lastTime = performance.now();
+
+    const animate = () => {
+      frameId = requestAnimationFrame(animate);
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      if (modelGroupRef.current) {
+        if (autoRotateRef.current && !isDraggingRef.current) {
+          targetRotationRef.current.y += dt * 0.35;
+        }
+        modelGroupRef.current.rotation.y += (targetRotationRef.current.y - modelGroupRef.current.rotation.y) * 0.12;
+        modelGroupRef.current.rotation.x += (targetRotationRef.current.x - modelGroupRef.current.rotation.x) * 0.12;
+        if (boxHelperRef.current && boxHelperRef.current.visible) {
+          boxHelperRef.current.update();
+        }
+      }
+      renderer.render(scene, camera);
+    };
     animate();
 
-    // 8. Resize Listener
     const handleResize = () => {
-      if (!container || !renderer || !camera) return;
-      const newWidth = container.clientWidth;
-      const newHeight = container.clientHeight || 480;
-      camera.aspect = newWidth / newHeight;
+      if (!container) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight || 430;
+      camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(newWidth, newHeight);
+      renderer.setSize(w, h);
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('resize', handleResize);
-      if (animationFrameIdRef.current) {
-        cancelAnimationFrame(animationFrameIdRef.current);
-      }
+      cancelAnimationFrame(frameId);
+      envTarget.dispose();
+      pmremGenerator.dispose();
       renderer.dispose();
       while (container.firstChild) {
         container.removeChild(container.firstChild);
       }
     };
-  }, [category]);
+  }, [category, projectId, fileName, hasRealFile]);
 
-  // Construct realistic 3D mesh based on category
-  const buildCategoryGeometry = (
+  function buildPrecisionGeometry(
     group: THREE.Group,
     cat: ManufacturingCategory,
-    clipPlane: THREE.Plane
-  ) => {
-    // Clear previous children
+    clipPlane: THREE.Plane,
+    addCadEdges: (mesh: THREE.Mesh, threshold?: number) => void,
+    customShirtTexture?: THREE.Texture
+  ) {
     while (group.children.length > 0) {
       group.remove(group.children[0]);
     }
 
-    if (cat === '3d-printing') {
-      // Create Aerospace Drone Motor Arm / Impeller geometry
-      const armGeo = new THREE.BoxGeometry(3.2, 0.4, 0.6);
-      const bossGeo = new THREE.CylinderGeometry(0.7, 0.7, 0.6, 32);
-      const holeGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.8, 24);
-
-      // Main structural material
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0x242424, // Carbon Fiber Matte Black
-        roughness: 0.6,
-        metalness: 0.2,
+    if (cat === 'cnc-machining') {
+      // Precision 6-Bolt Aerospace Flange & Manifold Hub (Extrude + Lathe + Bore Holes)
+      const aluMat = new THREE.MeshStandardMaterial({
+        color: 0xD8DFE6,
+        roughness: 0.24,
+        metalness: 0.88,
         clippingPlanes: [clipPlane],
-        clipShadows: true
+        clipShadows: true,
+      });
+      const anodizedMat = new THREE.MeshStandardMaterial({
+        color: 0x7A0F2E,
+        roughness: 0.32,
+        metalness: 0.72,
+        clippingPlanes: [clipPlane],
+      });
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: 0x5C636B,
+        roughness: 0.25,
+        metalness: 0.9,
+        clippingPlanes: [clipPlane],
       });
 
-      const armMesh = new THREE.Mesh(armGeo, mat);
-      armMesh.castShadow = true;
-      armMesh.receiveShadow = true;
+      // Outer rounded square/octagonal base flange with central bore + 4 corner mount holes
+      const shape = new THREE.Shape();
+      const s = 1.25;
+      const r = 0.28;
+      shape.moveTo(-s + r, -s);
+      shape.lineTo(s - r, -s);
+      shape.quadraticCurveTo(s, -s, s, -s + r);
+      shape.lineTo(s, s - r);
+      shape.quadraticCurveTo(s, s, s - r, s);
+      shape.lineTo(-s + r, s);
+      shape.quadraticCurveTo(-s, s, -s, s - r);
+      shape.lineTo(-s, -s + r);
+      shape.quadraticCurveTo(-s, -s, -s + r, -s);
 
-      const bossMesh = new THREE.Mesh(bossGeo, mat);
-      bossMesh.position.x = 1.4;
-      bossMesh.castShadow = true;
+      // Center hole
+      const centerHole = new THREE.Path();
+      centerHole.absarc(0, 0, 0.48, 0, Math.PI * 2, true);
+      shape.holes.push(centerHole);
 
-      const hubMesh = new THREE.Mesh(bossGeo, mat);
-      hubMesh.position.x = -1.4;
-      hubMesh.scale.set(0.8, 1, 0.8);
-      hubMesh.castShadow = true;
+      // 4 Corner mounting holes
+      for (const [hx, hy] of [[-0.88, -0.88], [0.88, -0.88], [0.88, 0.88], [-0.88, 0.88]]) {
+        const hole = new THREE.Path();
+        hole.absarc(hx, hy, 0.14, 0, Math.PI * 2, true);
+        shape.holes.push(hole);
+      }
 
-      // Rib stiffeners
-      const ribGeo = new THREE.BoxGeometry(2.2, 0.2, 0.1);
-      const rib1 = new THREE.Mesh(ribGeo, mat);
-      rib1.position.set(0, 0.25, 0.2);
-      const rib2 = new THREE.Mesh(ribGeo, mat);
-      rib2.position.set(0, 0.25, -0.2);
+      const baseGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: 0.42,
+        bevelEnabled: true,
+        bevelThickness: 0.05,
+        bevelSize: 0.05,
+        bevelSegments: 3,
+      });
+      baseGeo.rotateX(-Math.PI / 2);
+      const baseMesh = new THREE.Mesh(baseGeo, aluMat);
+      baseMesh.castShadow = true;
+      addCadEdges(baseMesh, 28);
 
-      group.add(armMesh, bossMesh, hubMesh, rib1, rib2);
-    } else if (cat === 'cnc-machining') {
-      // Create Precision Aluminum Manifold Block
-      const blockGeo = new THREE.BoxGeometry(2.8, 1.4, 2.0);
-      
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xD0D7DE, // CNC Billet Aluminum
-        roughness: 0.25,
+      // Stepped central bearing collar
+      const collarPts = [
+        new THREE.Vector2(0.5, 0.42),
+        new THREE.Vector2(0.86, 0.42),
+        new THREE.Vector2(0.86, 0.78),
+        new THREE.Vector2(0.74, 0.92),
+        new THREE.Vector2(0.54, 0.92),
+        new THREE.Vector2(0.5, 0.86),
+        new THREE.Vector2(0.5, 0.42),
+      ];
+      const collarGeo = new THREE.LatheGeometry(collarPts, 48);
+      const collarMesh = new THREE.Mesh(collarGeo, aluMat);
+      collarMesh.castShadow = true;
+      addCadEdges(collarMesh, 30);
+
+      // Anodized Burgundy O-ring seal collar
+      const sealRing = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.05, 20, 48), anodizedMat);
+      sealRing.rotation.x = Math.PI / 2;
+      sealRing.position.y = 0.93;
+
+      // 6 Radial Precision Dowel Pins around collar
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI * 2) / 6;
+        const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.25, 20), steelMat);
+        pin.position.set(Math.cos(a) * 0.72, 0.88, Math.sin(a) * 0.72);
+        group.add(pin);
+      }
+
+      group.add(baseMesh, collarMesh, sealRing);
+    } else if (cat === '3d-printing') {
+      // Topology-Inspired Aerospace Drone Arm with Lightening Slots & Motor Bell
+      const carbonMat = new THREE.MeshStandardMaterial({
+        color: 0x3D434A,
+        roughness: 0.48,
+        metalness: 0.32,
+        clippingPlanes: [clipPlane],
+        clipShadows: true,
+      });
+      const accentMat = new THREE.MeshStandardMaterial({
+        color: 0x7A0F2E,
+        roughness: 0.35,
+        metalness: 0.4,
+        clippingPlanes: [clipPlane],
+      });
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xD4A84B,
+        roughness: 0.28,
         metalness: 0.85,
         clippingPlanes: [clipPlane],
-        clipShadows: true
       });
 
-      const blockMesh = new THREE.Mesh(blockGeo, mat);
-      blockMesh.castShadow = true;
-      blockMesh.receiveShadow = true;
+      const armShape = new THREE.Shape();
+      armShape.moveTo(-1.45, -0.34);
+      armShape.lineTo(1.1, -0.26);
+      armShape.absarc(1.1, 0, 0.56, -Math.PI / 2, Math.PI / 2, false);
+      armShape.lineTo(-1.45, 0.34);
+      armShape.absarc(-1.45, 0, 0.34, Math.PI / 2, (3 * Math.PI) / 2, false);
 
-      // Add pocket recesses and cylindrical bosses
-      const pocketGeo = new THREE.BoxGeometry(1.6, 0.5, 1.2);
-      const pocketMat = new THREE.MeshStandardMaterial({
-        color: 0x7A0F2E, // Accent highlight inside pocket
-        roughness: 0.4,
-        metalness: 0.5,
-        clippingPlanes: [clipPlane]
+      // Weight-reduction truss cutouts
+      for (const cx of [-0.8, -0.25, 0.3]) {
+        const slot = new THREE.Path();
+        slot.absarc(cx, 0, 0.14, 0, Math.PI * 2, true);
+        armShape.holes.push(slot);
+      }
+      const motorShaftHole = new THREE.Path();
+      motorShaftHole.absarc(1.1, 0, 0.22, 0, Math.PI * 2, true);
+      armShape.holes.push(motorShaftHole);
+
+      const armGeo = new THREE.ExtrudeGeometry(armShape, {
+        depth: 0.24,
+        bevelEnabled: true,
+        bevelThickness: 0.035,
+        bevelSize: 0.035,
+        bevelSegments: 2,
       });
-      const pocketMesh = new THREE.Mesh(pocketGeo, pocketMat);
-      pocketMesh.position.set(0, 0.5, 0);
+      armGeo.rotateX(-Math.PI / 2);
+      const armMesh = new THREE.Mesh(armGeo, carbonMat);
+      armMesh.castShadow = true;
+      addCadEdges(armMesh, 25);
 
-      const boreGeo = new THREE.CylinderGeometry(0.35, 0.35, 1.5, 32);
-      const boreMesh1 = new THREE.Mesh(boreGeo, mat);
-      boreMesh1.position.set(0.8, 0, 0.5);
+      const motorCup = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.52, 0.36, 36), carbonMat);
+      motorCup.position.set(1.1, 0.38, 0);
+      addCadEdges(motorCup, 28);
 
-      const boreMesh2 = new THREE.Mesh(boreGeo, mat);
-      boreMesh2.position.set(-0.8, 0, -0.5);
+      const motorRing = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.045, 16, 36), accentMat);
+      motorRing.rotation.x = Math.PI / 2;
+      motorRing.position.set(1.1, 0.57, 0);
 
-      group.add(blockMesh, pocketMesh, boreMesh1, boreMesh2);
+      // Brass heat-set inserts at root mount
+      for (const zOff of [-0.18, 0.18]) {
+        const insert = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.32, 20), brassMat);
+        insert.position.set(-1.45, 0.12, zOff);
+        group.add(insert);
+      }
+
+      group.add(armMesh, motorCup, motorRing);
     } else {
-      // Create 3D Apparel T-Shirt Model
-      const torsoGeo = new THREE.CylinderGeometry(1.0, 0.9, 2.4, 32);
-      const sleeveLeftGeo = new THREE.CylinderGeometry(0.35, 0.4, 0.9, 24);
-      const sleeveRightGeo = new THREE.CylinderGeometry(0.35, 0.4, 0.9, 24);
-
-      const shirtMat = new THREE.MeshStandardMaterial({
-        color: 0x142B45, // Deep Navy Fabric
+      // Sculpted Tailored 3D Apparel Form (Lathe profile + sleeves + artwork patch)
+      const cottonMat = new THREE.MeshStandardMaterial({
+        color: 0x263242,
         roughness: 0.85,
         metalness: 0.05,
-        clippingPlanes: [clipPlane]
+        clippingPlanes: [clipPlane],
+      });
+      const collarMat = new THREE.MeshStandardMaterial({
+        color: 0x7A0F2E,
+        roughness: 0.65,
+        clippingPlanes: [clipPlane],
       });
 
-      const torsoMesh = new THREE.Mesh(torsoGeo, shirtMat);
-      torsoMesh.castShadow = true;
+      const torsoPts = [
+        new THREE.Vector2(0.01, 0),
+        new THREE.Vector2(0.76, 0),
+        new THREE.Vector2(0.74, 0.55),
+        new THREE.Vector2(0.84, 1.35),
+        new THREE.Vector2(0.92, 1.85),
+        new THREE.Vector2(0.48, 2.08),
+        new THREE.Vector2(0.36, 2.12),
+        new THREE.Vector2(0.01, 2.12),
+      ];
+      const torsoGeo = new THREE.LatheGeometry(torsoPts, 48);
+      const torso = new THREE.Mesh(torsoGeo, cottonMat);
+      torso.scale.set(1.0, 1.0, 0.65);
+      torso.castShadow = true;
 
-      const leftSleeve = new THREE.Mesh(sleeveLeftGeo, shirtMat);
-      leftSleeve.position.set(1.2, 0.7, 0);
-      leftSleeve.rotation.z = -Math.PI / 4;
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.055, 16, 40), collarMat);
+      collar.rotation.x = Math.PI / 2;
+      collar.scale.set(1.0, 0.72, 1.0);
+      collar.position.set(0, 2.1, 0);
 
-      const rightSleeve = new THREE.Mesh(sleeveRightGeo, shirtMat);
-      rightSleeve.position.set(-1.2, 0.7, 0);
-      rightSleeve.rotation.z = Math.PI / 4;
+      const leftSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.72, 28), cottonMat);
+      leftSleeve.position.set(0.96, 1.62, 0);
+      leftSleeve.rotation.z = -Math.PI / 3.5;
 
-      // Graphic decal plane on chest
-      const decalGeo = new THREE.PlaneGeometry(0.9, 1.1);
-      const decalMat = new THREE.MeshBasicMaterial({
-        color: 0xFAF7F2,
-        side: THREE.DoubleSide
-      });
-      const decalMesh = new THREE.Mesh(decalGeo, decalMat);
-      decalMesh.position.set(0, 0.3, 0.98);
+      const rightSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.72, 28), cottonMat);
+      rightSleeve.position.set(-0.96, 1.62, 0);
+      rightSleeve.rotation.z = Math.PI / 3.5;
 
-      group.add(torsoMesh, leftSleeve, rightSleeve, decalMesh);
+      const printPatch = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.85, 0.98),
+        customShirtTexture
+          ? new THREE.MeshBasicMaterial({ map: customShirtTexture, transparent: true, side: THREE.DoubleSide })
+          : new THREE.MeshStandardMaterial({ color: 0xE8DCC6, roughness: 0.55, clippingPlanes: [clipPlane] })
+      );
+      printPatch.position.set(0, 1.18, 0.56);
+
+      group.add(torso, collar, leftSleeve, rightSleeve, printPatch);
+      if (!customShirtTexture) {
+        const badge = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.22, 0.22, 0.03, 6),
+          collarMat
+        );
+        badge.rotation.x = Math.PI / 2;
+        badge.position.set(0, 1.25, 0.58);
+        group.add(badge);
+      }
     }
-  };
+  }
 
-  // Switch Render Styles
   useEffect(() => {
     if (!modelGroupRef.current) return;
 
     modelGroupRef.current.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
+      if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
+        const mat = child.material;
         if (renderMode === 'wireframe') {
-          child.material.wireframe = true;
-          child.material.color.set(0x7A0F2E);
+          mat.wireframe = true;
+          mat.color.set(0x7A0F2E);
         } else if (renderMode === 'heatmap') {
-          // Thickness / Stress heatmap
-          child.material.wireframe = false;
-          child.material.color.set(0xD99A32); // Amber heat indicator
-          child.material.roughness = 0.5;
+          mat.wireframe = false;
+          mat.color.set(0xD99A32);
+          mat.roughness = 0.45;
         } else {
-          child.material.wireframe = false;
-          // Restore standard colors
-          if (category === '3d-printing') {
-            child.material.color.set(materialType === 'resin' ? 0x24C6DC : 0x242424);
-          } else if (category === 'cnc-machining') {
-            child.material.color.set(materialType === 'brass' ? 0xD4AF37 : 0xD0D7DE);
-          } else {
-            child.material.color.set(0x142B45);
+          mat.wireframe = false;
+          if (loadedRealMesh) {
+            mat.color.set(category === 'cnc-machining' ? 0xCFD7DF : 0x565D66);
           }
         }
       }
     });
 
     if (boxHelperRef.current) {
-      boxHelperRef.current.visible = showDimensions;
+      boxHelperRef.current.visible = showBounds;
     }
-  }, [renderMode, materialType, showDimensions, category]);
+  }, [renderMode, showBounds, category, loadedRealMesh]);
 
-  // Handle Layer Slicing progress slider
   useEffect(() => {
-    if (!clippingPlaneRef.current || !modelGroupRef.current) return;
-
+    if (!clippingPlaneRef.current) return;
     if (renderMode === 'slicer') {
-      const minHeight = -1.2;
-      const maxHeight = 1.6;
-      const currentHeight = minHeight + ((maxHeight - minHeight) * sliceProgress) / 100;
-      clippingPlaneRef.current.constant = currentHeight;
+      const minY = -1.1;
+      const maxY = 1.4;
+      clippingPlaneRef.current.constant = minY + ((maxY - minY) * sliceProgress) / 100;
     } else {
-      clippingPlaneRef.current.constant = 10; // disable clipping
+      clippingPlaneRef.current.constant = 10;
     }
   }, [sliceProgress, renderMode]);
 
-  // Interactive mouse orbit
   const handleMouseDown = (e: React.MouseEvent) => {
     isDraggingRef.current = true;
-    previousMousePositionRef.current = { x: e.clientX, y: e.clientY };
+    previousMouseRef.current = { x: e.clientX, y: e.clientY };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDraggingRef.current || !modelGroupRef.current) return;
-
-    const deltaX = e.clientX - previousMousePositionRef.current.x;
-    const deltaY = e.clientY - previousMousePositionRef.current.y;
-
-    modelGroupRef.current.rotation.y += deltaX * 0.008;
-    modelGroupRef.current.rotation.x += deltaY * 0.008;
-
-    if (boxHelperRef.current) {
-      boxHelperRef.current.update();
-    }
-
-    previousMousePositionRef.current = { x: e.clientX, y: e.clientY };
+    if (!isDraggingRef.current) return;
+    const dx = e.clientX - previousMouseRef.current.x;
+    const dy = e.clientY - previousMouseRef.current.y;
+    targetRotationRef.current.y += dx * 0.01;
+    targetRotationRef.current.x = Math.max(-0.8, Math.min(0.9, targetRotationRef.current.x + dy * 0.01));
+    previousMouseRef.current = { x: e.clientX, y: e.clientY };
   };
 
   const handleMouseUp = () => {
     isDraggingRef.current = false;
   };
 
-  // Reset Camera View
+  const handleWheel = (e: React.WheelEvent) => {
+    if (!cameraRef.current) return;
+    const scale = e.deltaY > 0 ? 1.08 : 0.92;
+    cameraRef.current.position.multiplyScalar(scale);
+    cameraRef.current.position.clampLength(2.6, 11.0);
+  };
+
   const resetCamera = (view: 'iso' | 'top' | 'front') => {
-    if (!cameraRef.current || !modelGroupRef.current) return;
-    modelGroupRef.current.rotation.set(0, 0, 0);
-
-    if (view === 'iso') {
-      cameraRef.current.position.set(4.5, 3.8, 5.2);
-    } else if (view === 'top') {
-      cameraRef.current.position.set(0, 6.5, 0.1);
-    } else {
-      cameraRef.current.position.set(0, 0, 6.0);
-    }
-    cameraRef.current.lookAt(0, 0, 0);
-
-    if (boxHelperRef.current) {
-      boxHelperRef.current.update();
-    }
+    if (!cameraRef.current) return;
+    targetRotationRef.current = { x: 0, y: 0 };
+    if (view === 'iso') cameraRef.current.position.set(4.0, 2.7, 4.4);
+    else if (view === 'top') cameraRef.current.position.set(0, 5.8, 0.1);
+    else cameraRef.current.position.set(0, 0.3, 5.4);
+    cameraRef.current.lookAt(0, 0.1, 0);
   };
 
   return (
-    <div className={`relative w-full rounded-2xl bg-canvas border border-outline-variant shadow-cad overflow-hidden transition-all duration-300 ${isFullscreen ? 'fixed inset-4 z-50 h-[calc(100vh-32px)]' : ''}`}>
-      {/* 3D WebGL Canvas Viewport */}
-      <div
-        ref={containerRef}
-        className="w-full cursor-grab active:cursor-grabbing select-none"
-        style={{ height: isFullscreen ? '100%' : height }}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-      />
-
-      {/* Top Floating Overlay Toolbar: Mode Selectors */}
-      <div className="absolute top-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        {/* Render Modes */}
-        <div className="flex items-center bg-white/95 backdrop-blur-md px-1.5 py-1 rounded-xl border border-outline-variant shadow-subtle pointer-events-auto">
+    <div
+      className={`w-full rounded-2xl bg-white border border-outline-variant overflow-hidden flex flex-col ${
+        isFullscreen ? 'fixed inset-4 z-50 h-[calc(100vh-32px)] shadow-elevated' : ''
+      }`}
+    >
+      {/* Docked Studio CAD Toolbar (Never overlaps the 3D geometry!) */}
+      <div className="px-3 py-2 bg-white border-b border-outline-variant flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1 bg-canvas p-1 rounded-xl border border-outline-variant">
           <button
+            type="button"
             onClick={() => setRenderMode('solid')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              renderMode === 'solid' ? 'bg-burgundy text-white shadow-sm' : 'text-charcoal hover:bg-canvas-muted'
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-heading font-semibold flex items-center gap-1.5 transition-colors ${
+              renderMode === 'solid' ? 'bg-burgundy text-white' : 'text-charcoal hover:bg-white'
             }`}
-            title="Standard PBR Shaded View"
           >
             <Eye className="w-3.5 h-3.5" />
             <span>{t('Solid CAD', 'مجسم صلب')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setRenderMode('wireframe')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              renderMode === 'wireframe' ? 'bg-burgundy text-white shadow-sm' : 'text-charcoal hover:bg-canvas-muted'
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-heading font-semibold flex items-center gap-1.5 transition-colors ${
+              renderMode === 'wireframe' ? 'bg-burgundy text-white' : 'text-charcoal hover:bg-white'
             }`}
-            title="Wireframe Mesh Triangulation"
           >
             <Grid3X3 className="w-3.5 h-3.5" />
-            <span>{t('Mesh Wireframe', 'الشبكة الهندسية')}</span>
+            <span>{t('Wireframe', 'الشبكة')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setRenderMode('heatmap')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              renderMode === 'heatmap' ? 'bg-burgundy text-white shadow-sm' : 'text-charcoal hover:bg-canvas-muted'
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-heading font-semibold flex items-center gap-1.5 transition-colors ${
+              renderMode === 'heatmap' ? 'bg-burgundy text-white' : 'text-charcoal hover:bg-white'
             }`}
-            title="DFM Thickness & Stress Heatmap"
           >
-            <Flame className="w-3.5 h-3.5 text-amber-500" />
-            <span>{t('DFM Heatmap', 'خريطة السُمك والإجهاد')}</span>
+            <Flame className="w-3.5 h-3.5 text-mfg-warning" />
+            <span>{t('Heatmap', 'الحرارة')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setRenderMode('slicer')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              renderMode === 'slicer' ? 'bg-burgundy text-white shadow-sm' : 'text-charcoal hover:bg-canvas-muted'
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-heading font-semibold flex items-center gap-1.5 transition-colors ${
+              renderMode === 'slicer' ? 'bg-burgundy text-white' : 'text-charcoal hover:bg-white'
             }`}
-            title="Toolpath & Layer Slicing"
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>{t('Layer Slicer', 'تشريح الطبقات')}</span>
+            <span>{t('Slicer', 'الطبقات')}</span>
           </button>
         </div>
 
-        {/* CAD Camera Presets & Utilities */}
-        <div className="flex items-center gap-1.5 bg-white/95 backdrop-blur-md p-1 rounded-xl border border-outline-variant shadow-subtle pointer-events-auto">
-          <button
-            onClick={() => resetCamera('iso')}
-            className="p-1.5 rounded-lg text-charcoal hover:bg-canvas-muted text-xs font-mono font-medium"
-            title="Isometric View"
-          >
+        <div className="flex items-center gap-1 bg-canvas p-1 rounded-xl border border-outline-variant" dir="ltr">
+          <button type="button" onClick={() => resetCamera('iso')} className="px-2 py-1 rounded-lg text-charcoal hover:bg-white text-[11px] font-mono font-medium">
             ISO
           </button>
-          <button
-            onClick={() => resetCamera('top')}
-            className="p-1.5 rounded-lg text-charcoal hover:bg-canvas-muted text-xs font-mono font-medium"
-            title="Top View"
-          >
+          <button type="button" onClick={() => resetCamera('top')} className="px-2 py-1 rounded-lg text-charcoal hover:bg-white text-[11px] font-mono font-medium">
             TOP
           </button>
-          <button
-            onClick={() => resetCamera('front')}
-            className="p-1.5 rounded-lg text-charcoal hover:bg-canvas-muted text-xs font-mono font-medium"
-            title="Front View"
-          >
+          <button type="button" onClick={() => resetCamera('front')} className="px-2 py-1 rounded-lg text-charcoal hover:bg-white text-[11px] font-mono font-medium">
             FRONT
           </button>
 
-          <div className="h-4 w-[1px] bg-outline-variant mx-1" />
+          <div className="h-3.5 w-[1px] bg-outline-variant mx-0.5" />
 
           <button
+            type="button"
             onClick={() => setAutoRotate(!autoRotate)}
-            className={`p-1.5 rounded-lg text-xs transition-colors ${
-              autoRotate ? 'text-burgundy bg-burgundy-container' : 'text-charcoal-muted hover:bg-canvas-muted'
+            className={`p-1 rounded-lg transition-colors ${
+              autoRotate ? 'text-burgundy bg-burgundy-container' : 'text-charcoal-muted hover:bg-white'
             }`}
-            title="Toggle 360 Turntable Auto-Rotation"
+            title="Toggle Auto-Rotation"
           >
-            <RotateCw className="w-4 h-4" />
+            <RotateCw className="w-3.5 h-3.5" />
           </button>
 
           <button
-            onClick={() => setShowDimensions(!showDimensions)}
-            className={`p-1.5 rounded-lg text-xs transition-colors ${
-              showDimensions ? 'text-burgundy bg-burgundy-container' : 'text-charcoal-muted hover:bg-canvas-muted'
+            type="button"
+            onClick={() => setShowBounds(!showBounds)}
+            className={`p-1 rounded-lg transition-colors ${
+              showBounds ? 'text-burgundy bg-burgundy-container' : 'text-charcoal-muted hover:bg-white'
             }`}
-            title="Toggle CAD Bounding Box & Dimensions"
+            title="Toggle Bounding Box"
           >
-            <Sliders className="w-4 h-4" />
+            <BoxSelect className="w-3.5 h-3.5" />
           </button>
 
           <button
+            type="button"
             onClick={() => setIsFullscreen(!isFullscreen)}
-            className="p-1.5 rounded-lg text-charcoal-muted hover:bg-canvas-muted text-xs"
+            className="p-1 rounded-lg text-charcoal-muted hover:bg-white"
             title="Toggle Fullscreen"
           >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>
 
-      {/* Interactive Layer Slicing Slider (Visible when 'slicer' mode is active) */}
-      {renderMode === 'slicer' && (
-        <div className="absolute bottom-16 left-6 right-6 bg-white/95 backdrop-blur-md p-3 rounded-xl border border-outline-variant shadow-elevated z-10 flex items-center gap-4 animate-in fade-in slide-in-from-bottom-2">
-          <Layers className="w-5 h-5 text-burgundy shrink-0" />
-          <div className="flex-1">
-            <div className="flex justify-between text-xs font-medium text-charcoal mb-1">
-              <span>{t('G-Code Layer Height Slicing Plane', 'مستوى تشريح الطبقات ومسار الرأس')}</span>
-              <span className="font-mono text-burgundy font-bold">{sliceProgress}%</span>
-            </div>
-            <input
-              type="range"
-              min="5"
-              max="100"
-              value={sliceProgress}
-              onChange={(e) => setSliceProgress(Number(e.target.value))}
-              className="w-full accent-burgundy cursor-pointer"
-            />
-          </div>
-        </div>
-      )}
+      {/* Uncluttered 3D Viewport */}
+      <div className="relative flex-1 bg-canvas">
+        <div
+          ref={containerRef}
+          className="w-full cursor-grab active:cursor-grabbing select-none"
+          style={{ height: isFullscreen ? 'calc(100vh - 140px)' : height }}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
+          onWheel={handleWheel}
+        />
 
-      {/* Floating 3D DFM Hotspot Markers */}
-      {issues.length > 0 && (
-        <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center gap-2 pointer-events-none">
+        {/* Layer Slicer Slider */}
+        {renderMode === 'slicer' && (
+          <div className="absolute bottom-4 left-4 right-4 bg-white p-3 rounded-xl border border-outline-variant shadow-elevated z-10 flex items-center gap-4">
+            <Layers className="w-4 h-4 text-burgundy shrink-0" />
+            <div className="flex-1">
+              <div className="flex justify-between text-xs font-heading font-semibold text-charcoal mb-1">
+                <span>{t('Layer Cross-Section Plane', 'مستوى تشريح الطبقات')}</span>
+                <span className="font-mono text-burgundy font-bold tabular-nums">{sliceProgress}%</span>
+              </div>
+              <input
+                type="range"
+                min="5"
+                max="100"
+                value={sliceProgress}
+                onChange={(e) => setSliceProgress(Number(e.target.value))}
+                className="w-full accent-burgundy cursor-pointer"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Clean Docked Bottom Status & DFM Issue Strip */}
+      <div className="px-3 py-2 bg-white border-t border-outline-variant flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {issues.map((issue, idx) => {
             const isSelected = selectedIssueId === issue.id || activeHotspot?.id === issue.id;
             return (
               <button
                 key={issue.id}
+                type="button"
                 onClick={() => {
                   setActiveHotspot(issue);
-                  if (onSelectIssue) onSelectIssue(issue);
+                  onSelectIssue?.(issue);
                 }}
-                className={`pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium shadow-elevated transition-all transform hover:scale-105 ${
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-heading font-semibold transition-colors ${
                   issue.severity === 'critical'
-                    ? 'bg-mfg-error-bg text-mfg-error border border-mfg-error/30'
+                    ? 'bg-mfg-error-bg text-mfg-error'
                     : issue.severity === 'warning'
-                    ? 'bg-mfg-warning-bg text-amber-800 border border-mfg-warning/30'
-                    : 'bg-burgundy-container text-burgundy-dark border border-burgundy/20'
-                } ${isSelected ? 'ring-2 ring-burgundy ring-offset-2 scale-105' : ''}`}
+                    ? 'bg-mfg-warning-bg text-charcoal'
+                    : 'bg-burgundy-container text-burgundy-dark'
+                } ${isSelected ? 'ring-1 ring-burgundy' : ''}`}
               >
-                {issue.severity === 'critical' ? (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                ) : issue.severity === 'warning' ? (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {issue.severity === 'info' ? (
+                  <Info className="w-3 h-3 shrink-0" />
                 ) : (
-                  <Info className="w-3.5 h-3.5 shrink-0" />
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
                 )}
-                <span>
-                  {language === 'ar' ? issue.titleAr : issue.name}
-                </span>
-                <span className="w-4 h-4 rounded-full bg-white/70 flex items-center justify-center font-mono text-[10px] font-bold">
-                  {idx + 1}
-                </span>
+                <span>{language === 'ar' ? issue.titleAr : issue.name}</span>
+                <span className="font-mono text-[10px] font-bold">#{idx + 1}</span>
               </button>
             );
           })}
         </div>
-      )}
 
-      {/* Bottom Technical HUD Watermark */}
-      <div className="absolute top-4 right-4 sm:top-auto sm:bottom-4 sm:right-4 pointer-events-none flex items-center gap-2">
-        <span className="px-2.5 py-1 rounded-md bg-charcoal/80 text-white font-mono text-[11px] backdrop-blur-sm border border-charcoal">
-          {category === '3d-printing' ? 'FDM / STL Mesh' : category === 'cnc-machining' ? '5-Axis STEP CAD' : 'DTG 300DPI 3D Decal'}
+        <span dir="ltr" className="px-2 py-0.5 rounded bg-canvas border border-outline-variant text-charcoal-muted font-mono text-[10px] shrink-0">
+          {loadedRealMesh
+            ? 'Uploaded CAD / Asset'
+            : category === '3d-printing'
+            ? 'PA-CF Topology Arm'
+            : category === 'cnc-machining'
+            ? '6061-T6 Precision Flange'
+            : '220 GSM Apparel 3D'}
         </span>
       </div>
     </div>
